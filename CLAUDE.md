@@ -19,6 +19,7 @@ All reads/writes go through `get_db_data()` / `save_to_db()` — never access Sh
 - `daily_report.py` — standalone scheduled agent: scans upcoming month requests and writes problems to `daily_report` sheet. Also importable inline from `appy.py` via `importlib`.
 - `.github/workflows/daily_report.yml` — GitHub Actions cron (daily 10:00 IL time) that runs `daily_report.py`
 - `.claude/skills/monthly-report-scheduler.md` — invoke with `/monthly-report-scheduler` when opening a new month; sets up daily Claude-agent Hebrew summaries through the 10th
+- `backend/api/mcp.py` — MCP connector at `/api/mcp` (bearer tokens → staff name via `MCP_TOKENS` hashes; tools call the existing API routes in-process). Rule report for a slot/swap: `backend/geri_core/checks.py`. Token generator: `backend/scripts/mcp_token.py`.
 - `.gitignore` — excludes `secrets.toml`, `gerishifts-7ccae6b773f7.json`, `*.db`, `__pycache__`
 - `.streamlit/config.toml` — Streamlit theme (indigo primary, slate background)
 
