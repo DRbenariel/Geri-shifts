@@ -24,14 +24,25 @@ def _unb64(s: str) -> bytes:
     return base64.urlsafe_b64decode(s + "=" * (-len(s) % 4))
 
 
-def sign(secret: str, name: str, now: float | None = None) -> str:
-    payload = _b64(json.dumps({"n": name, "e": int((now or time.time()) + MAX_AGE)}, ensure_ascii=False).encode())
+def sign(secret: str, name: str, now: float | None = None, max_age: int = MAX_AGE, via: str = "") -> str:
+    """`via` marks a session the server minted itself (the MCP connector's in-process calls), so the
+    audit log can tell those writes apart; such sessions live seconds and never reach a browser."""
+    claims = {"n": name, "e": int((now or time.time()) + max_age)}
+    if via:
+        claims["v"] = via
+    payload = _b64(json.dumps(claims, ensure_ascii=False).encode())
     mac = _b64(hmac.new(secret.encode(), payload.encode(), hashlib.sha256).digest())
     return f"{payload}.{mac}"
 
 
 def verify(secret: str, token: str | None, now: float | None = None) -> str | None:
     """Return the user name for a valid, unexpired token, else None."""
+    claims = verify_claims(secret, token, now)
+    return claims["n"] if claims else None
+
+
+def verify_claims(secret: str, token: str | None, now: float | None = None) -> dict | None:
+    """{'n': name, 'v': via} for a valid, unexpired token, else None."""
     if not token or "." not in token:
         return None
     payload, mac = token.rsplit(".", 1)
@@ -42,6 +53,7 @@ def verify(secret: str, token: str | None, now: float | None = None) -> str | No
         data = json.loads(_unb64(payload))
     except ValueError:
         return None
-    if int(data.get("e", 0)) < (now or time.time()):
+    if not isinstance(data, dict) or int(data.get("e", 0)) < (now or time.time()):
         return None
-    return str(data.get("n") or "") or None
+    name = str(data.get("n") or "")
+    return {"n": name, "v": str(data.get("v") or "")} if name else None

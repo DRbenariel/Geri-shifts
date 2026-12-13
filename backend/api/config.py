@@ -10,13 +10,17 @@
   STREAMLIT_PARALLEL   "1" (default) keeps new passwords SHA-256 so the Streamlit app can still read them
   SMTP_USER / SMTP_PASSWORD   Gmail sender for absence notifications (optional)
   API_CACHE_SECONDS    "60" (default) shares one Sheet load across requests; any write clears it. "0" = no cache
+  MCP_TOKENS           JSON {"<sha256 hex of a token>": "<staff name>"} for the /api/mcp connector (api/mcp.py).
+                       Only hashes are stored; the token itself is given once to the person adding the connector
+                       (scripts/mcp_token.py makes one). Unset or invalid = the connector is off (404).
 """
 from __future__ import annotations
 
 import json
 import os
 import re
-from dataclasses import dataclass
+import sys
+from dataclasses import dataclass, field
 
 
 @dataclass
@@ -31,6 +35,7 @@ class Settings:
     smtp_user: str = ""
     smtp_password: str = ""
     cache_seconds: float = 0
+    mcp_tokens: dict = field(default_factory=dict)
 
     @classmethod
     def from_env(cls) -> "Settings":
@@ -49,12 +54,36 @@ class Settings:
             smtp_user=os.environ.get("SMTP_USER", ""),
             smtp_password=os.environ.get("SMTP_PASSWORD", ""),
             cache_seconds=float(os.environ.get("API_CACHE_SECONDS", "60")),
+            mcp_tokens=parse_mcp_tokens(os.environ.get("MCP_TOKENS", "")),
         )
         check_write_sheets(settings.write_sheets)
         return settings
 
     def can_write(self, sheet: str) -> bool:
         return not self.read_only or sheet_allowed(sheet, self.write_sheets)
+
+
+_HEX64 = re.compile(r"^[0-9a-f]{64}$")
+
+
+def parse_mcp_tokens(raw: str) -> dict:
+    """{sha256 hex: staff name}. A malformed value turns the connector off instead of stopping the
+    whole API from starting (everyone's logins would go down with it)."""
+    if not raw.strip():
+        return {}
+    try:
+        data = json.loads(raw)
+        if not isinstance(data, dict) or not data:
+            raise ValueError("not a non-empty object")
+        out = {}
+        for k, v in data.items():
+            if not _HEX64.match(str(k)) or not isinstance(v, str) or not v.strip():
+                raise ValueError("keys must be 64-char lowercase sha256 hex, values staff names")
+            out[str(k)] = v.strip()
+        return out
+    except ValueError as e:
+        print(f"MCP_TOKENS ignored, connector off: {e}", file=sys.stderr)
+        return {}
 
 
 # Opening a sheet also needs the sheets its actions write along with it (absence approval fills

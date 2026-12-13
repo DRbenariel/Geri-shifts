@@ -25,7 +25,7 @@ from pydantic import BaseModel
 from geri_core import DataContext, GSheetStore
 from geri_core.normalize import clean_sheet_values
 from geri_core.store import to_sheet_values
-from geri_core import absences, admin, daily, exports, night, people, reports, scheduling, staff
+from geri_core import absences, admin, checks, daily, exports, night, people, reports, scheduling, staff
 from geri_core.constants import DAILY_DEPTS_ALL, default_tab_for_role, tabs_for_role
 
 from . import audit, session
@@ -235,8 +235,9 @@ def create_app(settings: Settings | None = None, store_factory=None) -> FastAPI:
             yield ctx
             # Reached only when the endpoint succeeded (an exception is raised at the yield instead).
             if writing:
-                who = session.verify(settings.session_secret, request.cookies.get(session.COOKIE)) or ''
-                audit.record(store, who, wsd_before, ctx, request.method, request.url.path,
+                claims = session.verify_claims(settings.session_secret, request.cookies.get(session.COOKIE)) or {}
+                method = f"MCP {request.method}" if claims.get('v') == 'mcp' else request.method
+                audit.record(store, claims.get('n', ''), wsd_before, ctx, method, request.url.path,
                              getattr(request, '_body', b''))
         finally:
             if writing:
@@ -267,7 +268,9 @@ def create_app(settings: Settings | None = None, store_factory=None) -> FastAPI:
     @app.middleware("http")
     async def _read_only_gate(request: Request, call_next):
         if (settings.read_only and not settings.write_sheets and request.method in ("POST", "PUT", "DELETE")
-                and request.url.path not in ("/api/auth/login", "/api/auth/logout")):
+                and request.url.path not in ("/api/auth/login", "/api/auth/logout", "/api/mcp")):
+            # /api/mcp answers reads over POST (JSON-RPC); its write tools call the write routes,
+            # which this gate still refuses.
             return Plain({"detail": READ_ONLY_MSG}, status_code=403)
         return await call_next(request)
 
@@ -327,6 +330,20 @@ def create_app(settings: Settings | None = None, store_factory=None) -> FastAPI:
         return _me_payload(ctx, me)
 
     # ── night shifts ───────────────────────────────────────────────────
+    # Declared before /api/night/{ym}, which would otherwise capture "check" as a month.
+    @app.get("/api/night/check")
+    def night_check(date: str, dept: str, employee: str, _: Me = Depends(require('מנהל על')),
+                    ctx: DataContext = Depends(get_ctx)):
+        """Every rule (block, leave, wish, consecutive nights, night → Friday morning, quotas) that putting
+        `employee` on this slot keeps or breaks. Reads only."""
+        return checks.assignment_report(ctx, date, dept, employee)
+
+    @app.get("/api/night/check-swap")
+    def night_check_swap(date_a: str, dept_a: str, date_b: str, dept_b: str, _: Me = Depends(require('מנהל על')),
+                         ctx: DataContext = Depends(get_ctx)):
+        """The same rules for both people of a two-slot exchange, on the schedule as it would be after it."""
+        return checks.swap_report(ctx, date_a, dept_a, date_b, dept_b)
+
     @app.get("/api/night/{ym}")
     def night_month(ym: str, me: Me = Depends(require('מנהל על', 'מתמחה', 'תורן חוץ')),
                     ctx: DataContext = Depends(get_ctx)):
@@ -508,6 +525,9 @@ def create_app(settings: Settings | None = None, store_factory=None) -> FastAPI:
 
     from .writes import register_writes
     register_writes(app, settings, get_ctx, current_user, require)
+
+    from .mcp import register_mcp
+    register_mcp(app, settings)
 
     @app.get("/api/health")
     def health():

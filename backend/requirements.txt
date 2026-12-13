@@ -8,7 +8,7 @@ bcrypt==5.0.0
 # api (FastAPI layer, api/)
 fastapi==0.128.0
 uvicorn==0.54.0
+httpx==0.28.1        # the MCP connector calls the API's own routes in-process (api/mcp.py)
 
 # tests
 pytest==9.1.1
-httpx==0.28.1

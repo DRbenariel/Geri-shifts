@@ -16,6 +16,14 @@ from .context import now_str
 from .people import emp_night_dept
 
 
+def _manual_col(s: pd.DataFrame) -> pd.DataFrame:
+    """Under pandas 3 a sheet-read `is_manual` column is dtype str, which refuses `.loc[...] = True`
+    (TypeError → 500 on swap approval and the admin swap executors). object dtype takes both."""
+    if 'is_manual' in s.columns and s['is_manual'].dtype != object:
+        s['is_manual'] = s['is_manual'].astype(object)
+    return s
+
+
 # ── validity (single source of truth for constraint checks) ───────────────────
 def check_assignment_validity(ctx, schedule_data, person_name, check_date, target_dept, staff_df, requests_df,
                               ignore_quota=False, ignore_home_restrict=False, ignore_rest=False):
@@ -211,7 +219,7 @@ def approve_swap_request(ctx, idx):
     chain_ext = str(req.get('chain_ext', ''))
     requester = str(req.get('requester', ''))
 
-    sched = ctx.schedule
+    sched = _manual_col(ctx.schedule)
     mask_req = (sched['date'].astype(str) == r_date) & (sched['dept'] == r_dept)
     if stype == 'chain':
         sched.loc[mask_req, 'employee'] = '---'
@@ -481,7 +489,7 @@ def execute_direct(ctx, t_date, dept, replacement):
 
 
 def execute_exchange(ctx, t_date, dept, current_emp, b, b_dept):
-    s = ctx.schedule
+    s = _manual_col(ctx.schedule)
     ma = (s['date'] == t_date) & (s['dept'] == dept)
     mb = (s['date'] == t_date) & (s['dept'] == b_dept)
     s.loc[ma, 'employee'] = b
@@ -491,7 +499,7 @@ def execute_exchange(ctx, t_date, dept, current_emp, b, b_dept):
 
 
 def execute_mutual_cross(ctx, t_date, dept, current_emp, b_name, b_date, b_dept):
-    s = ctx.schedule
+    s = _manual_col(ctx.schedule)
     ma = (s['date'] == t_date) & (s['dept'] == dept)
     mb = (s['date'] == b_date) & (s['dept'] == b_dept)
     s.loc[ma, 'employee'] = b_name
@@ -502,7 +510,7 @@ def execute_mutual_cross(ctx, t_date, dept, current_emp, b_name, b_date, b_dept)
 
 
 def execute_circular(ctx, t_date, dept, current_emp, item):
-    s = ctx.schedule
+    s = _manual_col(ctx.schedule)
     m1 = (s['date'] == t_date) & (s['dept'] == dept)
     m2 = (s['date'] == item['b_date']) & (s['dept'] == item['b_dept'])
     m3 = (s['date'] == item['c_date']) & (s['dept'] == item['c_dept'])

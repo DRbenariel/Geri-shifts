@@ -50,6 +50,7 @@ A thin FastAPI layer over `geri_core` (SCREENS_PLAN §3). Status 2026-10-19: log
 - Env vars: see `api/config.py`. Local run: `uvicorn api.main:app --reload` from `backend/` with `COOKIE_SECURE=0`.
 - Deploy: `Dockerfile` (Cloud Run, me-west1). The Cloudflare Worker proxies `/api/*` to it so the cookie stays first-party.
 - Tests: `tests/test_api.py` (login, tabs per role, 403s, privacy of the night calendar, read-only guard, JSON for every read route) and `tests/test_api_writes.py` (read-only gate, SHA-256 kept, month and department scope, conflict confirmation, swap validation).
+- **MCP connector (`api/mcp.py`, `POST /api/mcp`)** lets Claude act as one named staff member without a browser. `Authorization: Bearer <token>`; `MCP_TOKENS` holds only sha256 hashes mapped to staff names (`scripts/mcp_token.py` makes a token). The role is read from the staff sheet per request and only `MCP_ROLES` (now `מנהל על`) may connect. Each tool calls the existing routes in-process as that person, so their role checks, the read-only gate, the write lock and `edit_log` (method `MCP PUT` …) apply unchanged. Write tools run the rule check (`geri_core/checks.py`, also `GET /api/night/check` and `/api/night/check-swap`) first and stop on a violation unless `confirm_violations=true`. Unset `MCP_TOKENS` = 404. Tests: `tests/test_mcp.py`.
 - Known cost: each request loads all 10 sheets. Fine for the pilot; add a short per-instance cache before the whole department uses it (Sheets API read quota).
 
 ## Tests
