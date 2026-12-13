@@ -144,9 +144,10 @@ Run from the repo root in PowerShell, with `$env:CLOUDSDK_CONFIG = "D:/Projects/
 2. **Open every write in the new API**, on one instance (two instances can still race between their fresh read and save). On cutover day passwords stayed SHA-256 (`STREAMLIT_PARALLEL=1`) so a rollback still let everyone into Streamlit; since 2026-11-17 the command uses `STREAMLIT_PARALLEL=0` (Streamlit retired), so every redeploy keeps that:
    ```
    cp daily_report.py backend/
-   & "C:/Users/User/AppData/Local/Google/Cloud SDK/google-cloud-sdk/bin/gcloud.cmd" run deploy geri-api --source backend --region me-west1 --service-account scheduler-bot@gerishifts.iam.gserviceaccount.com --cpu 4 --memory 2Gi --min-instances 0 --timeout 300 --allow-unauthenticated --set-secrets SESSION_SECRET=SESSION_SECRET:latest,SPREADSHEET_URL=SPREADSHEET_URL:latest,GSHEETS_CREDENTIALS=GSHEETS_CREDENTIALS:latest,SMTP_USER=SMTP_USER:latest,SMTP_PASSWORD=SMTP_PASSWORD:latest --quiet --max-instances 1 --set-env-vars API_READ_ONLY=0,STREAMLIT_PARALLEL=0
+   & "C:/Users/User/AppData/Local/Google/Cloud SDK/google-cloud-sdk/bin/gcloud.cmd" run deploy geri-api --source backend --region me-west1 --service-account scheduler-bot@gerishifts.iam.gserviceaccount.com --cpu 4 --memory 2Gi --min-instances 0 --timeout 300 --allow-unauthenticated --set-secrets SESSION_SECRET=SESSION_SECRET:latest,SPREADSHEET_URL=SPREADSHEET_URL:latest,GSHEETS_CREDENTIALS=GSHEETS_CREDENTIALS:latest,SMTP_USER=SMTP_USER:latest,SMTP_PASSWORD=SMTP_PASSWORD:latest,MCP_TOKENS=MCP_TOKENS:latest --quiet --max-instances 1 --set-env-vars API_READ_ONLY=0,STREAMLIT_PARALLEL=0
    ```
    Check: `/api/health` answers `"read_only":false`, and the site's "צפייה בלבד" banner is gone.
+   Since PR #8 the command also passes `MCP_TOKENS` (the Claude connector). `--set-secrets` replaces the whole list, so a redeploy without it turns the connector off. The secret must exist first ("MCP connector" below).
 3. **Smoke test on the real Sheet** (about 10 minutes, each action undone straight away):
    - Admin: add a special day and delete it.
    - Work schedule: change one cell and change it back.
@@ -168,6 +169,17 @@ Redeploys with step 2's command:
 - 2026-11-10: `geri-api-00018-nfc`, manager statuses חופש/202/אחר, PR #5.
 - 2026-11-10: `geri-api-00019-9w6`, auto schedule keeps or recomputes existing automatic assignments; neutral future-leave email.
 - 2026-11-17: `geri-api-00020-fss`, STREAMLIT_PARALLEL=0 (Streamlit retired: passwords upgrade to bcrypt on login); expired pending absences hidden; dept manager mailed when someone else adds an approved absence (PR #7).
+
+### MCP connector (Claude, PR #8)
+
+`/api/mcp` lets Claude act as one `מנהל על` without a browser (`backend/api/mcp.py`). One-time setup, PowerShell from the repo root, `$env:CLOUDSDK_CONFIG = "D:/Projects/gcloud-config"`, `$g = "C:/Users/User/AppData/Local/Google/Cloud SDK/google-cloud-sdk/bin/gcloud.cmd"`:
+
+1. `git pull`, then `python backend/scripts/mcp_token.py "<staff name exactly as in the sheet>" --secret-file mcp_tokens.json`. It prints the token **once**: paste it straight into Claude (step 4), keep no other copy. The file holds only its hash.
+2. `& $g secrets create MCP_TOKENS --data-file=mcp_tokens.json`, then `& $g secrets add-iam-policy-binding MCP_TOKENS --member=serviceAccount:scheduler-bot@gerishifts.iam.gserviceaccount.com --role=roles/secretmanager.secretAccessor`, then `Remove-Item mcp_tokens.json`.
+3. Redeploy with step 2's command (it includes `MCP_TOKENS`). Check: `/api/health`; Cloud Run logs must not show `MCP_TOKENS ignored`.
+4. In Claude: Settings → Connectors → Add custom connector. URL `https://geri-shifts.benariel.workers.dev/api/mcp`; static token: Sign-in method → API key → Authorization: Bearer, or Request headers `Authorization` = `Bearer <token>`. Try it: ask for `whoami`.
+
+New or replaced token: run step 1 with `--add-to` (an old file) or alone, `& $g secrets versions add MCP_TOKENS --data-file=mcp_tokens.json`, redeploy. To revoke: a new version without that hash, redeploy; removing the person from the staff sheet or changing their role cuts them off at once, without a redeploy.
 
 **After a stable week (no rollback any more):** **Done 2026-11-17** (`geri-api-00020-fss`): step 2 redeployed with `STREAMLIT_PARALLEL=0`. Each login now upgrades that user's password to bcrypt, which Streamlit cannot read, so from here a rollback needs a password reset (`reset_passwords.py`) for everyone who has logged in since.
 
