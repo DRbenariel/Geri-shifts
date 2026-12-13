@@ -274,6 +274,7 @@ def test_token_config_parsing():
     assert parse_mcp_tokens("") == {}
     assert parse_mcp_tokens('{"short": "x"}') == {}          # malformed → off, the API still starts
     assert parse_mcp_tokens("not json") == {}
+    assert parse_mcp_tokens("\ufeff" + json.dumps(good)) == good   # Notepad BOM
 
 
 def test_approve_pending_swap_request(frames):

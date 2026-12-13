@@ -69,6 +69,7 @@ _HEX64 = re.compile(r"^[0-9a-f]{64}$")
 def parse_mcp_tokens(raw: str) -> dict:
     """{sha256 hex: staff name}. A malformed value turns the connector off instead of stopping the
     whole API from starting (everyone's logins would go down with it)."""
+    raw = raw.lstrip("\ufeff")              # a file saved by Notepad may start with a BOM
     if not raw.strip():
         return {}
     try:
