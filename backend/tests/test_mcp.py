@@ -102,6 +102,17 @@ def test_external_in_pnimit_and_quota(ctx):
     assert 'מכסה חודשית' in rules(r, 'violation') and r['shifts_in_month_after'] == 5
 
 
+def test_intern_wednesday_with_friday_or_saturday(ctx):
+    # A works Sat 12; Wed 9 → violation. B works Thu 3 only; Wed 2 → Fri 4 / Sat 5 are separate checks
+    r = checks.assignment_report(ctx, '2026-12-09', SH, A)
+    assert 'רביעי ושישי/שבת' in rules(r, 'violation')
+    s = pd.concat([ctx.schedule, pd.DataFrame([_row('2026-12-02', SH, C)])], ignore_index=True)
+    assert 'רביעי ושישי/שבת' in rules(checks.assignment_report(ctx, '2026-12-04', PN, C, schedule=s), 'violation')
+    # externals are not bound by it
+    s = pd.DataFrame([_row('2026-12-02', SH, EXT)])
+    assert 'רביעי ושישי/שבת' not in rules(checks.assignment_report(ctx, '2026-12-05', SH, EXT, schedule=s))
+
+
 def test_weekend_quota(ctx):
     s = pd.concat([ctx.schedule, pd.DataFrame([_row('2026-12-04', SH, C)])], ignore_index=True)
     r = checks.assignment_report(ctx, '2026-12-19', SH, C, schedule=s)   # second weekend, quota 1

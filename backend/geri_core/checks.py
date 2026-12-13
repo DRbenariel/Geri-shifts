@@ -7,9 +7,10 @@ scheduler's post-pass derives them (the Friday/Saturday פנימית night worke
 
 Each check is {'rule', 'level', 'detail'} with level:
   violation  a hard rule the scheduler never breaks (block, approved leave, external in פנימית,
-             two nights in a row, night then Friday morning, over the monthly quota, ...)
+             two nights in a row, night then Friday morning, over the monthly quota, an intern's
+             Wednesday with that week's Friday or Saturday, ...)
   warning    a soft rule the scheduler keeps but an admin may override (±2-day rest, weekend quota,
-             Wednesday→Saturday for interns, pending leave)
+             pending leave)
   info       worth knowing (wished to work this day)
 Nothing here writes.
 """
@@ -139,8 +140,12 @@ def assignment_report(ctx, ds: str, dept: str, employee: str, schedule=None) -> 
         for r in mine:
             if r['date'] == nxt and _is_morning(r['dept']):
                 add('לילה ואז שישי בוקר', 'violation', f"{emp} בתורנות לילה ב-{ds} ואז ב{r['dept']} ב-{nxt}")
-        if p_type == 'מתמחה' and d.weekday() == 5 and nights_on(d - timedelta(days=3)):
-            add('רביעי ושבת', 'warning', f"{emp} משובץ/ת גם ברביעי {d - timedelta(days=3)}")
+        # Interns: Wednesday with the Friday or Saturday after it (both schedulers, hard in CP-SAT)
+        if p_type == 'מתמחה':
+            pairs = {2: (2, 3), 4: (-2,), 5: (-3,)}.get(d.weekday(), ())
+            for off in pairs:
+                for r in nights_on(d + timedelta(days=off)):
+                    add('רביעי ושישי/שבת', 'violation', f"{emp} בתורנות גם ב-{r['date']}: מתמחה לא עושה רביעי וגם שישי/שבת באותו שבוע")
     else:
         for r in nights_on(d - timedelta(days=1)):
             add('לילה ואז שישי בוקר', 'violation', f"{emp} בתורנות לילה ב-{r['date']} ({r['dept']}) לפני שישי בוקר")
