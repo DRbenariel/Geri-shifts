@@ -131,7 +131,7 @@ def _validate(name: str, args) -> dict:
         if t == "string":
             if not isinstance(v, str) or len(v) > 200:
                 raise ToolError(f"{k} must be a string")
-            if "pattern" in p and not re.match(p["pattern"], v):
+            if "pattern" in p and not re.fullmatch(p["pattern"].strip("^$"), v):
                 raise ToolError(f"{k} has the wrong format")
             if "enum" in p and v not in p["enum"]:
                 raise ToolError(f"{k} must be one of {p['enum']}")

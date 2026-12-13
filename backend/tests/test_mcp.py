@@ -282,3 +282,8 @@ def test_approve_pending_swap_request(frames):
     assert store.read('swap_requests')['status'].iloc[0] == 'approved'
     err, out = tool(c, "reject_swap_request", idx=int(pend[0]['index']))
     assert err                                                     # already handled
+
+
+def test_trailing_newline_is_not_a_month(mcp):
+    err, _ = tool(mcp, "get_night_schedule", month="2026-12\n")
+    assert err
