@@ -526,8 +526,13 @@ def create_app(settings: Settings | None = None, store_factory=None) -> FastAPI:
     from .writes import register_writes
     register_writes(app, settings, get_ctx, current_user, require)
 
+    def mcp_log(event_type, d1, d2, sess):
+        st = store_factory()
+        st = ReadOnlyStore(st, settings.write_sheets) if settings.read_only else st
+        reports.log_event(st, event_type, d1, d2, sess)        # never raises
+
     from .mcp import register_mcp
-    register_mcp(app, settings)
+    register_mcp(app, settings, log=mcp_log)
 
     @app.get("/api/health")
     def health():

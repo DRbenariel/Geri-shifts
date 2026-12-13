@@ -298,3 +298,47 @@ def test_approve_pending_swap_request(frames):
 def test_trailing_newline_is_not_a_month(mcp):
     err, _ = tool(mcp, "get_night_schedule", month="2026-12\n")
     assert err
+
+
+def test_rate_limit_per_identity_and_kind():
+    from api.mcp import RateLimiter
+    now = [0.0]
+    rl = RateLimiter({"write": (2, 60), "read": (3, 60), "discovery": (3, 60)}, clock=lambda: now[0])
+    assert rl.check("a", "write") == 0 and rl.check("a", "write") == 0
+    wait = rl.check("a", "write")
+    assert 1 <= wait <= 61
+    assert rl.check("b", "write") == 0                       # another person has their own budget
+    assert rl.check("a", "read") == 0                        # reads are counted apart from writes
+    now[0] = 61
+    assert rl.check("a", "write") == 0                       # the window slides
+
+
+def test_over_the_limit_is_429_and_nothing_runs(store):
+    from api.mcp import RateLimiter
+    s = Settings(session_secret=SECRET, read_only=False, cookie_secure=False, mcp_tokens={_h(TOKEN): SUPER})
+    app = create_app(s, store_factory=lambda: store)
+    # swap in a tight limiter: rebuild the routes with one write per minute
+    app.router.routes = [r for r in app.router.routes if getattr(r, 'path', '') != '/api/mcp']
+    from api.mcp import register_mcp
+    register_mcp(app, s, limiter=RateLimiter({"write": (1, 60), "read": (30, 60), "discovery": (30, 60)}))
+    c = TestClient(app)
+    err, out = tool(c, "assign_night_slot", date="2026-12-06", dept=PN, employee=C)
+    assert out['written']
+    r = rpc(c, "tools/call", {"name": "unassign_night_slot", "arguments": {"date": "2026-12-06", "dept": PN}})
+    assert r.status_code == 429 and int(r.headers["retry-after"]) >= 1
+    assert _schedule(store)[('2026-12-06', PN)] == C           # the second write did not run
+    err, _ = tool(c, "whoami")                                   # reads still go through
+    assert not err
+
+
+def test_every_tool_call_is_logged(mcp, store):
+    tool(mcp, "get_staff")
+    tool(mcp, "assign_night_slot", date="2026-12-02", dept=SH, employee=A)       # refused by the check
+    tool(mcp, "get_night_schedule", month="bad")                                 # invalid argument
+    log = store.read('analytics_log')
+    rows = log[log['event_type'] == 'mcp_tool']
+    assert list(rows['detail_1']) == ['get_staff', 'assign_night_slot', 'get_night_schedule']
+    assert set(rows['user_name']) == {SUPER} and set(rows['device_type']) == {'mcp'}
+    assert rows.iloc[0]['detail_2'].startswith('ok')
+    assert rows.iloc[1]['detail_2'].startswith('not written')
+    assert rows.iloc[2]['detail_2'].startswith('error')

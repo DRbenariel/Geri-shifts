@@ -17,6 +17,12 @@ Security model
   caller passes confirm_violations=true. The server routes still refuse what they always refuse.
 - Browsers: requests carrying a cookie-less Origin from anywhere but Claude are refused (DNS
   rebinding / CSRF, as the MCP spec asks); there is no CORS, so a page can't send the bearer header.
+- Rate limits per token holder (RATE_LIMITS), checked before any Sheet read; over the limit = HTTP 429
+  with Retry-After and nothing runs. They cap a leaked token or a model stuck in a loop, and keep the
+  connector well inside the service account's Sheets quota (60 requests/min, shared with every user).
+  Kept in memory per instance: the API runs with --max-instances 1.
+- Every tools/call is logged to analytics_log (event mcp_tool: who, tool, arguments, outcome), reads
+  included; writes are also in edit_log.
 """
 from __future__ import annotations
 
@@ -24,9 +30,14 @@ import hashlib
 import hmac
 import json
 import re
+import sys
+import threading
+import time
+from collections import deque
 
 import httpx
 from fastapi import Request, Response
+from fastapi.concurrency import run_in_threadpool
 from fastapi.responses import JSONResponse
 
 from . import session
@@ -37,6 +48,8 @@ PROTOCOL_VERSIONS = ("2025-11-25", "2025-06-18", "2025-03-26", "2024-11-05")
 ALLOWED_ORIGINS = ("https://claude.ai", "https://claude.com", "https://www.claude.ai", "https://www.claude.com")
 MAX_BODY = 64 * 1024
 INNER_SESSION_SECONDS = 60
+# (calls, seconds) per token holder. Writes are the tightest: each one rewrites a whole sheet.
+RATE_LIMITS = {"write": (10, 60), "read": (30, 60), "discovery": (30, 60)}
 YM = re.compile(r"^\d{4}-(0[1-9]|1[0-2])$")
 DS = re.compile(r"^\d{4}-\d{2}-\d{2}$")
 SHIFTS = ["שיקום", "פנימית גריאטרית", "שישי בוקר - שיקום (1)", "שישי בוקר - שיקום (2)",
@@ -107,6 +120,45 @@ def _tool_list():
 
 
 _SPEC = {name: (props, req) for name, _, props, req, _ in TOOLS}
+_READ_ONLY = {name: ro for name, _, _, _, ro in TOOLS}
+
+
+class RateLimiter:
+    """Sliding window per (identity, kind). check() records the call only when it is allowed."""
+
+    def __init__(self, limits=RATE_LIMITS, clock=time.monotonic):
+        self._limits, self._clock = limits, clock
+        self._hits: dict = {}
+        self._lock = threading.Lock()
+
+    def check(self, who: str, kind: str) -> int:
+        """0 when allowed, else the seconds to wait."""
+        n, window = self._limits[kind]
+        now = self._clock()
+        with self._lock:
+            q = self._hits.setdefault((who, kind), deque())
+            while q and now - q[0] >= window:
+                q.popleft()
+            if len(q) >= n:
+                return max(1, int(window - (now - q[0])) + 1)
+            q.append(now)
+            return 0
+
+
+def _kind(msg: dict) -> str:
+    if msg.get("method") != "tools/call":
+        return "discovery"
+    params = msg.get("params")
+    tool = params.get("name") if isinstance(params, dict) else None
+    return "read" if _READ_ONLY.get(tool, True) else "write"
+
+
+def _summary(args, outcome: str) -> str:
+    try:
+        a = json.dumps(args, ensure_ascii=False)
+    except (TypeError, ValueError):
+        a = ""
+    return f"{outcome} {a}"[:200]
 
 
 class ToolError(Exception):
@@ -170,7 +222,10 @@ def _rpc(id_, result=None, error=None, status=200):
     return JSONResponse(body, status_code=status)
 
 
-def register_mcp(app, settings):
+def register_mcp(app, settings, log=None, limiter=None):
+    """`log(event_type, detail_1, detail_2, session)` appends to analytics_log (main.py passes one that
+    goes through the read-only gate); it must never raise."""
+    limiter = limiter or RateLimiter()
 
     def unauthorized():
         return JSONResponse({"detail": "unauthorized"}, status_code=401, headers={"WWW-Authenticate": "Bearer"})
@@ -203,6 +258,13 @@ def register_mcp(app, settings):
         method, id_ = msg["method"], msg.get("id")
         if "id" not in msg:                      # a notification (e.g. notifications/initialized)
             return Response(status_code=202)
+        kind = _kind(msg)
+        wait = limiter.check(name, kind)
+        if wait:
+            print(f"mcp rate limit: {kind} for user #{token_hash(name)[:8]}", file=sys.stderr)
+            return JSONResponse({"jsonrpc": "2.0", "id": id_,
+                                 "error": {"code": -32000, "message": f"Rate limit: try again in {wait} s"}},
+                                status_code=429, headers={"Retry-After": str(wait)})
 
         caller = _Caller(app, settings, name)
         # The person behind the token must still be in the staff sheet with a role the connector serves.
@@ -230,12 +292,19 @@ def register_mcp(app, settings):
             if not isinstance(params, dict):
                 return _rpc(id_, error={"code": -32602, "message": "Invalid params"})
             tool = params.get("name")
+            raw_args = params.get("arguments") or {}
             try:
-                args = _validate(tool, params.get("arguments") or {})
+                args = _validate(tool, raw_args)
                 out = await TOOL_IMPL[tool](caller, **args)
-                return _rpc(id_, _content(out))
+                outcome = "not written" if isinstance(out, dict) and out.get("written") is False else "ok"
+                result = _rpc(id_, _content(out))
             except ToolError as e:
-                return _rpc(id_, _content({"error": str(e)}, is_error=True))
+                outcome, result = f"error: {e}"[:80], _rpc(id_, _content({"error": str(e)}, is_error=True))
+            if log is not None:
+                await run_in_threadpool(log, "mcp_tool", str(tool)[:60], _summary(raw_args, outcome),
+                                        {"user_name": name, "user_role": me.get("role", ""), "device_type": "mcp",
+                                         "ua": "claude-mcp", "active_month": (me.get("settings") or {}).get("active_month", "")})
+            return result
         return _rpc(id_, error={"code": -32601, "message": f"Method not found: {method}"})
 
 
