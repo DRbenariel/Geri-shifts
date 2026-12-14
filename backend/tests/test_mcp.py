@@ -99,7 +99,7 @@ def test_external_in_pnimit_and_quota(ctx):
     assert 'תורן חוץ בפנימית' in rules(r, 'violation')
     s = pd.DataFrame([_row(f'2026-12-{d:02d}', SH, EXT) for d in (1, 5, 9, 13)])   # quota 4
     r = checks.assignment_report(ctx, '2026-12-20', SH, EXT, schedule=s)
-    assert 'מכסה חודשית' in rules(r, 'violation') and r['shifts_in_month_after'] == 5
+    assert 'מכסה חודשית' in rules(r, 'violation') and r['nights_in_month_after'] == 5
 
 
 def test_intern_wednesday_with_friday_or_saturday(ctx):
@@ -343,3 +343,40 @@ def test_every_tool_call_is_logged(mcp, store):
     assert rows.iloc[0]['detail_2'].startswith('ok')
     assert rows.iloc[1]['detail_2'].startswith('not written')
     assert rows.iloc[2]['detail_2'].startswith('error')
+
+
+FRI_SH1 = 'שישי בוקר - שיקום (1)'
+
+
+def test_friday_mornings_do_not_count_toward_the_quota(ctx):
+    # The reported case: A is at quota in nights (6) and also has a Friday morning; C has 5 + 2 mornings.
+    # Swapping two nights within the month changes nobody's count, so no quota violation.
+    a_nights = ['2026-12-01', '2026-12-04', '2026-12-14', '2026-12-18', '2026-12-22', '2026-12-27']
+    c_nights = ['2026-12-02', '2026-12-10', '2026-12-17', '2026-12-24', '2026-12-29']
+    s = pd.DataFrame([_row(d, PN, A) for d in a_nights] + [_row(d, PN, C) for d in c_nights]
+                     + [_row('2026-12-04', FRI_PN1, A), _row('2026-12-04', FRI_SH1, C), _row('2026-12-11', FRI_SH1, C)])
+    ctx.schedule = s
+    r = checks.swap_report(ctx, '2026-12-01', PN, '2026-12-02', PN)
+    for side in (r['a_takes_b'], r['b_takes_a']):
+        assert 'מכסה חודשית' not in rules(side)
+    assert r['a_takes_b']['nights_in_month_after'] == 6 and r['a_takes_b']['friday_mornings_in_month_after'] == 1
+    assert r['b_takes_a']['nights_in_month_after'] == 5 and r['b_takes_a']['friday_mornings_in_month_after'] == 2
+    # a 7th night is still over A's quota of 6 …
+    assert 'מכסה חודשית' in rules(checks.assignment_report(ctx, '2026-12-07', SH, A), 'violation')
+    # … but a Friday morning on top of the full quota is not
+    r = checks.assignment_report(ctx, '2026-12-11', 'שישי בוקר - פנימית (2)', A)
+    assert 'מכסה חודשית' not in rules(r) and r['nights_in_month_after'] == 6
+
+
+def test_app_validity_counts_nights_only(ctx):
+    from geri_core import night
+    recs = ([_row(d, PN, A) for d in ('2026-12-01', '2026-12-05', '2026-12-09', '2026-12-13', '2026-12-17')]
+            + [_row('2026-12-04', FRI_PN1, A)])                     # A: 5 nights + 1 morning, quota 6
+    ok, why = night.check_assignment_validity(ctx, recs, A, '2026-12-25', SH, ctx.staff, ctx.requests)
+    assert ok, why                                                  # the 6th night fits
+    recs.append(_row('2026-12-21', PN, A))                          # now 6 nights
+    ok, why = night.check_assignment_validity(ctx, recs, A, '2026-12-25', SH, ctx.staff, ctx.requests)
+    assert not ok and why.startswith('Quota Exceeded (6/6)')
+    ok, why = night.check_assignment_validity(ctx, recs, A, '2026-12-11', 'שישי בוקר - פנימית (1)',
+                                              ctx.staff, ctx.requests)
+    assert not why.startswith('Quota'), why                         # a morning never trips the quota

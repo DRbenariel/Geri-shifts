@@ -82,6 +82,7 @@ A thin FastAPI layer over `geri_core` (SCREENS_PLAN §3). Status 2026-10-19: log
 6. **Schedulers return their messages** (balancing report, CP-SAT summary, fallback warnings) instead of calling `st.info`. CP-SAT time limits and worker count are parameters; the defaults are the old 28 s / 10 s / 4 workers.
 7. **All years of `work_schedule_daily` are loaded.** See the data-loss bug below. Pass `wsd_year_prefix='2026'` only to reproduce the old behaviour.
 8. **Role checks are not in the core.** The API layer must check the role on every route (DEPLOY_PLAN step 5). The core functions trust their caller, as the Streamlit tabs did.
+9. **The monthly quota counts nights only.** `check_assignment_validity` (and the MCP rule report, `checks.py`) no longer count Friday-morning half shifts toward `monthly_quota`, and a Friday-morning target never fails the quota. appy.py counted every row of the month, so someone with a Friday morning looked one shift over. The schedulers' own `work_load` is unchanged (see the PR of 2026-12-14 for what is still open there).
 
 ## Legacy bugs found during the port
 
