@@ -169,6 +169,7 @@ Redeploys with step 2's command:
 - 2026-11-10: `geri-api-00018-nfc`, manager statuses חופש/202/אחר, PR #5.
 - 2026-11-10: `geri-api-00019-9w6`, auto schedule keeps or recomputes existing automatic assignments; neutral future-leave email.
 - 2026-11-17: `geri-api-00020-fss`, STREAMLIT_PARALLEL=0 (Streamlit retired: passwords upgrade to bcrypt on login); expired pending absences hidden; dept manager mailed when someone else adds an approved absence (PR #7).
+- 2026-12-14: `geri-api-00021-d8z`, MCP connector for Claude at `/api/mcp` (PR #8, #10; secret `MCP_TOKENS`, one token for the `admin` staff row), rule check before night-shift changes, swap approval / admin swap execute fixed under pandas 3, `edit_log` audit sheet live, FastAPI 0.168.0 + Starlette 1.10.0 (PR #9).
 
 ### MCP connector (Claude, PR #8)
 
