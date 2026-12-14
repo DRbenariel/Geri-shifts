@@ -61,10 +61,13 @@ def check_assignment_validity(ctx, schedule_data, person_name, check_date, targe
         max_quota = 6
     if max_quota == 0:
         return False, "Quota is 0 (Inactive)"
-    if not ignore_quota:
+    # The monthly quota counts nights only: Friday-morning half shifts neither count toward it nor use it.
+    # (appy.py counted every row of the month; see README "Intentional differences".)
+    if not ignore_quota and "שישי בוקר" not in str(target_dept):
         prefix = check_date[:7]
         current = len([s for s in schedule_data
-                       if s['employee'] == person_name and str(s['date']).startswith(prefix)])
+                       if s['employee'] == person_name and str(s['date']).startswith(prefix)
+                       and "שישי בוקר" not in str(s.get('dept', ''))])
         if current >= max_quota:
             return False, f"Quota Exceeded ({current}/{max_quota})"
 

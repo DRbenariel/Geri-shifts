@@ -7,7 +7,7 @@ scheduler's post-pass derives them (the Friday/Saturday פנימית night worke
 
 Each check is {'rule', 'level', 'detail'} with level:
   violation  a hard rule the scheduler never breaks (block, approved leave, external in פנימית,
-             two nights in a row, night then Friday morning, over the monthly quota, an intern's
+             two nights in a row, night then Friday morning, over the monthly quota of nights, an intern's
              Wednesday with that week's Friday or Saturday, ...)
   warning    a soft rule the scheduler keeps but an admin may override (±2-day rest, weekend quota,
              pending leave)
@@ -150,11 +150,14 @@ def assignment_report(ctx, ds: str, dept: str, employee: str, schedule=None) -> 
         for r in nights_on(d - timedelta(days=1)):
             add('לילה ואז שישי בוקר', 'violation', f"{emp} בתורנות לילה ב-{r['date']} ({r['dept']}) לפני שישי בוקר")
 
-    # Quotas (counted as the scheduler counts them: every row of the month, morning halves included)
+    # Quotas. The monthly quota counts nights only: Friday-morning half shifts never count toward it,
+    # and taking one doesn't use any of it.
     in_month = [r for r in mine if r['date'].startswith(ym)]
-    after = len(in_month) + 1
-    if quota > 0 and after > quota:
-        add('מכסה חודשית', 'violation', f"{emp} יגיע/תגיע ל-{after} משמרות, מעל המכסה ({quota})")
+    nights = [r for r in in_month if not _is_morning(r['dept'])]
+    mornings = len(in_month) - len(nights) + (1 if _is_morning(dept) else 0)
+    after = len(nights) + (0 if _is_morning(dept) else 1)
+    if not _is_morning(dept) and quota > 0 and after > quota:
+        add('מכסה חודשית', 'violation', f"{emp} יגיע/תגיע ל-{after} תורנויות לילה, מעל המכסה ({quota})")
     if not _is_morning(dept) and is_functional_weekend(d, ctx.special_days):
         wq = safe_int(row.get('weekend_quota', 0), 0)
         weeks = {_parse(r['date']).isocalendar()[1] for r in in_month
@@ -162,14 +165,15 @@ def assignment_report(ctx, ds: str, dept: str, employee: str, schedule=None) -> 
         if d.isocalendar()[1] not in weeks and len(weeks) + 1 > wq:
             add('מכסת סופ"ש', 'warning', f"{emp} יגיע/תגיע ל-{len(weeks) + 1} סופי שבוע, מעל המכסה ({wq})")
 
-    return _result(ds, dept, emp, checks, monthly=after, quota=quota)
+    return _result(ds, dept, emp, checks, monthly=after, quota=quota, mornings=mornings)
 
 
-def _result(ds, dept, emp, checks, monthly=None, quota=None) -> dict:
+def _result(ds, dept, emp, checks, monthly=None, quota=None, mornings=None) -> dict:
     levels = {c['level'] for c in checks}
     return {'date': ds, 'dept': dept, 'employee': emp,
             'ok': 'violation' not in levels, 'has_warnings': 'warning' in levels,
-            'shifts_in_month_after': monthly, 'monthly_quota': quota, 'checks': checks}
+            'nights_in_month_after': monthly, 'monthly_quota': quota,
+            'friday_mornings_in_month_after': mornings, 'checks': checks}
 
 
 def swap_report(ctx, date_a: str, dept_a: str, date_b: str, dept_b: str) -> dict:
