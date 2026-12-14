@@ -13,7 +13,7 @@ from datetime import date, datetime, timedelta
 import pandas as pd
 
 from .days import get_functional_day_type, is_functional_weekend
-from .night import check_assignment_validity
+from .night import check_assignment_validity, rest_clash
 from .normalize import safe_int
 from .people import emp_night_dept
 
@@ -54,7 +54,8 @@ def _initial_state(ctx, staff_df, year, month):
             thu_counts[s['employee']] += 1
         if dt.toordinal() > last_assignment[s['employee']]:
             last_assignment[s['employee']] = dt.toordinal()
-        if str(s['date']).startswith(prefix):
+        if str(s['date']).startswith(prefix) and "שישי בוקר" not in str(s.get('dept', '')):
+            # The monthly quota counts nights only (Friday-morning half shifts do not use it).
             work_load[s['employee']] += 1
             if is_functional_weekend(dt, ctx.special_days) and "שישי בוקר" not in s.get('dept', ''):
                 weekends_worked[s['employee']].add(dt.isocalendar()[1])
@@ -162,7 +163,6 @@ def _friday_post_pass(ctx, staff_df, new_schedule, work_load, all_dates):
                 best = cands[0][0]
                 new_schedule.append({'date': fri_str, 'dept': target, 'employee': best,
                                      'is_manual': False, 'empty_reason': f'השלמה במקום {worker_name}'})
-                work_load[best] = work_load.get(best, 0) + 1
             else:
                 new_schedule.append({'date': fri_str, 'dept': target, 'employee': '---',
                                      'is_manual': False, 'empty_reason': 'לא נמצא מחליף לבוקר'})
@@ -230,19 +230,24 @@ def run_smart_scheduling(ctx, year, month, only_weekends=False, save=True) -> Sc
                         and week_num not in weekends_worked[name]):
                     failure_reasons.append(f"{name}: מכסת סופ\"ש")
                     continue
-                if any(any(s for s in new_schedule if s['date'] == str(d + timedelta(days=o)) and s['employee'] == name)
+                if any(any(s for s in new_schedule if s['date'] == str(d + timedelta(days=o)) and s['employee'] == name
+                           and rest_clash(dept, s.get('dept', ''), o))
                        for o in [-2, -1, 1, 2]):
                     failure_reasons.append(f"{name}: מרווח מנוחה")
                     continue
                 if person['type'] == 'מתמחה':
-                    if d.weekday() == 5 and any(s for s in new_schedule if s['date'] == str(d - timedelta(days=3)) and s['employee'] == name):
+                    # Wednesday + Friday/Saturday pairs are about nights: a Friday-morning row does not count.
+                    def night_on(day, _n=name):
+                        return any(s for s in new_schedule if s['date'] == str(day) and s['employee'] == _n
+                                   and "שישי בוקר" not in str(s.get('dept', '')))
+                    if d.weekday() == 5 and night_on(d - timedelta(days=3)):
                         failure_reasons.append(f"{name}: שובץ ברביעי")
                         continue
                     if d.weekday() == 2:
-                        if any(s for s in new_schedule if s['date'] == str(d + timedelta(days=3)) and s['employee'] == name):
+                        if night_on(d + timedelta(days=3)):
                             failure_reasons.append(f"{name}: משובץ בשבת")
                             continue
-                        if any(s for s in new_schedule if s['date'] == str(d + timedelta(days=2)) and s['employee'] == name):
+                        if night_on(d + timedelta(days=2)):
                             failure_reasons.append(f"{name}: משובץ בשישי הקרוב")
                             continue
                 if not reqs[(reqs['employee'] == name) & (reqs['date'] == d_str) & (reqs['status'] == "אילוץ")].empty:

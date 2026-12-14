@@ -1,6 +1,7 @@
 """Parity: geri_core must produce the same output as the original appy.py functions
 on the same data. `legacy` runs the real appy.py code (see legacy.py)."""
 import calendar
+from datetime import datetime, timedelta
 import io as _io
 import random
 
@@ -77,13 +78,37 @@ def test_check_assignment_validity(ctx, legacy):
     ns, _, _ = legacy
     rnd = random.Random(1)
     sched = ctx.schedule
+    skipped = 0
     for _ in range(600):
         p = rnd.choice(all_names(ctx) + ['---'])
         ds = f"{YM}-{rnd.randint(1, NDAYS):02d}"
         dept = rnd.choice(['שיקום', 'פנימית גריאטרית', 'שישי בוקר - שיקום (1)', 'שישי בוקר - פנימית (2)'])
         flags = dict(ignore_quota=rnd.random() < .5, ignore_home_restrict=rnd.random() < .3, ignore_rest=rnd.random() < .3)
+        if _morning_case(sched, p, ds, dept, flags):
+            skipped += 1
+            continue
         assert (night.check_assignment_validity(ctx, sched, p, ds, dept, ctx.staff, ctx.requests, **flags) ==
                 ns['check_assignment_validity'](sched, p, ds, dept, ctx.staff, ctx.requests, **flags))
+    assert skipped < 300, skipped
+
+
+def _morning_case(sched, p, ds, dept, flags):
+    """Cases where a Friday-morning row decides the answer: the rules differ there on purpose.
+
+    Friday mornings count toward neither the quota nor the night rest rule (README "Intentional
+    differences"); those cases are covered in test_mcp.py instead.
+    """
+    rows = sched[sched['employee'] == p]
+    morning = rows['dept'].astype(str).str.contains('שישי בוקר')
+    d0 = datetime.strptime(ds, '%Y-%m-%d').date()
+    near = {str(d0 + timedelta(days=o)) for o in range(-2, 3)}
+    if 'שישי בוקר' in dept and rows['date'].astype(str).isin(near).any():
+        return True
+    if (morning & rows['date'].astype(str).isin(near)).any():
+        return True
+    if not flags['ignore_quota'] and (morning & rows['date'].astype(str).str.startswith(ds[:7])).any():
+        return True
+    return False
 
 
 def _fill_november(ctx, legacy):
@@ -120,7 +145,27 @@ def test_find_swap_candidates(ctx, legacy):
     for _, s in shifts.sample(25, random_state=3).iterrows():
         a = night.find_swap_candidates(ctx, sched, ctx.requests, ctx.staff, s['employee'], s['date'], s['dept'], MONTH)
         b = ns['find_swap_candidates'](sched, ctx.requests, ctx.staff, s['employee'], s['date'], s['dept'], MONTH)
-        assert a == b
+        _assert_swaps_match(sched, s, a, b)
+
+
+def _assert_swaps_match(sched, s, a, b):
+    """Same answer as appy.py, except for extra candidates that a Friday morning used to block.
+
+    Friday mornings no longer count as nights in the rest rule (README "Intentional differences"),
+    so the port may offer more people, never fewer, and every extra one involves a morning.
+    """
+    if a == b:
+        return
+    assert a['chain'] == b['chain']
+    for tier in ('full', 'partial'):
+        got = {(x['name'], x['dept'], str(x['their_shift'])): x for x in a[tier]}
+        old = {(x['name'], x['dept'], str(x['their_shift'])): x for x in b[tier]}
+        assert set(old) <= set(got), (tier, set(old) - set(got))
+        for key in set(got) - set(old):
+            d0 = datetime.strptime(str(s['date']), '%Y-%m-%d').date()
+            near = {str(d0 + timedelta(days=o)) for o in range(-2, 3)}
+            rows = sched[(sched['employee'] == key[0]) & sched['date'].astype(str).isin(near)]
+            assert 'שישי בוקר' in str(s['dept']) or rows['dept'].astype(str).str.contains('שישי בוקר').any(), key
 
 
 def test_absence_conflicts(ctx, legacy):
@@ -294,6 +339,7 @@ def test_find_swap_candidates_all_pnim(ctx, legacy):
     chains = 0
     for _, s in pn.iterrows():
         a = night.find_swap_candidates(ctx, sched, ctx.requests, ctx.staff, s['employee'], s['date'], s['dept'], MONTH)
-        assert a == ns['find_swap_candidates'](sched, ctx.requests, ctx.staff, s['employee'], s['date'], s['dept'], MONTH)
+        _assert_swaps_match(sched, s, a, ns['find_swap_candidates'](sched, ctx.requests, ctx.staff, s['employee'],
+                                                                    s['date'], s['dept'], MONTH))
         chains += len(a['chain'])
     assert chains == 0   # pinned legacy behaviour, see docstring

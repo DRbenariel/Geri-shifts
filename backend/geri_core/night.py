@@ -75,11 +75,32 @@ def check_assignment_validity(ctx, schedule_data, person_name, check_date, targe
     if not ignore_rest:
         for offset in [-2, -1, 1, 2]:
             nearby = str(check_d_obj + timedelta(days=offset))
-            if any(s for s in schedule_data if str(s['date']) == nearby and s['employee'] == person_name):
+            if any(s for s in schedule_data if str(s['date']) == nearby and s['employee'] == person_name
+                   and rest_clash(target_dept, s.get('dept', ''), offset)):
                 return False, "Rest Violation (Worked nearby)"
-    if any(s for s in schedule_data if str(s['date']) == check_date and s['employee'] == person_name):
+    if any(s for s in schedule_data if str(s['date']) == check_date and s['employee'] == person_name
+           and _is_morning(str(s.get('dept', ''))) == _is_morning(str(target_dept))):
         return False, "Already working this day"
     return True, "Valid"
+
+
+def rest_clash(target_dept, other_dept, offset):
+    """Does a shift in other_dept, `offset` days from a shift in target_dept, break the rest rule?
+
+    Nights need two free days on each side of another night. A Friday morning is a half day shift:
+    it clashes only with the night right before it (night, then morning the next day). A Friday
+    morning before a Saturday night, or two days from a night, is allowed, and so is a morning on
+    the same day as a night (the post-pass derives exactly that). appy.py treated every row as a
+    night; see README "Intentional differences".
+    """
+    t_m, o_m = _is_morning(str(target_dept)), _is_morning(str(other_dept))
+    if not t_m and not o_m:
+        return offset in (-2, -1, 1, 2)
+    if not t_m and o_m:
+        return offset == 1
+    if t_m and not o_m:
+        return offset == -1
+    return False
 
 
 # ── employee swap search (הגדרות → חיפוש החלפות) ─────────────────────────────
