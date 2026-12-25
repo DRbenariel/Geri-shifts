@@ -1,0 +1,110 @@
+# Deploy on every push to main: tests → API (Cloud Run) → UI (Cloudflare Worker), in that order,
+# so the UI never goes live ahead of the server it talks to.
+#
+# Dormant until the one-time setup in ui-v2/DEPLOY_PLAN.md ("Automatic deploy") is done and the
+# repository variable DEPLOY_ENABLED is set to true. At that point, turn off Cloudflare Workers
+# Builds for main, or it deploys the UI on its own, without waiting for the API.
+#
+# Google auth is Workload Identity Federation: no key is stored in GitHub. Only this repository's
+# main branch can get a token (attribute condition on the provider).
+
+name: Deploy
+
+on:
+  push:
+    branches: [main]
+  workflow_dispatch:
+
+# One deploy at a time, in push order; a running deploy is never cancelled halfway.
+concurrency:
+  group: deploy-production
+  cancel-in-progress: false
+
+env:
+  FORCE_JAVASCRIPT_ACTIONS_TO_NODE24: true
+  GCP_PROJECT: gerishifts
+  GCP_REGION: me-west1
+  GCP_WIF_PROVIDER: projects/987250474634/locations/global/workloadIdentityPools/github/providers/geri-shifts
+  GCP_DEPLOY_SA: github-deployer@gerishifts.iam.gserviceaccount.com
+  API_URL: https://geri-api-987250474634.me-west1.run.app
+
+jobs:
+  test:
+    if: vars.DEPLOY_ENABLED == 'true' && github.ref == 'refs/heads/main'
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.11'
+      - run: pip install -r backend/requirements.txt
+      - name: Backend tests
+        working-directory: backend
+        run: python -m pytest tests -q
+
+  deploy-api:
+    needs: test
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+      id-token: write          # for the Workload Identity Federation token
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: google-github-actions/auth@v2
+        with:
+          workload_identity_provider: ${{ env.GCP_WIF_PROVIDER }}
+          service_account: ${{ env.GCP_DEPLOY_SA }}
+
+      - uses: google-github-actions/setup-gcloud@v2
+
+      # Same command as the manual deploy (DEPLOY_PLAN "Cutover day", step 2). --set-secrets replaces
+      # the whole list: keep MCP_TOKENS in it, or the Claude connector turns off.
+      - name: Deploy geri-api
+        run: |
+          cp daily_report.py backend/
+          gcloud run deploy geri-api --project "$GCP_PROJECT" --source backend --region "$GCP_REGION" \
+            --service-account scheduler-bot@gerishifts.iam.gserviceaccount.com \
+            --cpu 4 --memory 2Gi --min-instances 0 --max-instances 1 --timeout 300 \
+            --allow-unauthenticated \
+            --set-secrets SESSION_SECRET=SESSION_SECRET:latest,SPREADSHEET_URL=SPREADSHEET_URL:latest,GSHEETS_CREDENTIALS=GSHEETS_CREDENTIALS:latest,SMTP_USER=SMTP_USER:latest,SMTP_PASSWORD=SMTP_PASSWORD:latest,MCP_TOKENS=MCP_TOKENS:latest \
+            --set-env-vars API_READ_ONLY=0,STREAMLIT_PARALLEL=0 \
+            --quiet
+
+      - name: Health check
+        run: |
+          for i in 1 2 3 4 5 6; do
+            body=$(curl -fsS "$API_URL/api/health") && break
+            sleep 10
+          done
+          echo "$body"
+          python3 -c 'import json,sys; h=json.loads(sys.argv[1]); assert h.get("ok") and h.get("read_only") is False, h' "$body"
+          gcloud run services describe geri-api --project "$GCP_PROJECT" --region "$GCP_REGION" \
+            --format 'value(status.latestReadyRevisionName)' | tee -a "$GITHUB_STEP_SUMMARY"
+
+  deploy-ui:
+    needs: deploy-api          # only after the API is live and healthy
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '22'
+          cache: npm
+          cache-dependency-path: ui-v2/package-lock.json
+      - name: Build
+        working-directory: ui-v2
+        run: |
+          npm ci
+          npm run build
+      - name: Deploy Worker
+        uses: cloudflare/wrangler-action@v3
+        with:
+          apiToken: ${{ secrets.CLOUDFLARE_API_TOKEN }}
+          accountId: ${{ vars.CLOUDFLARE_ACCOUNT_ID }}
+          workingDirectory: ui-v2
+          command: deploy
