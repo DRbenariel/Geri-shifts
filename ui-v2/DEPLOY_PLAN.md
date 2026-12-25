@@ -171,6 +171,49 @@ Redeploys with step 2's command:
 - 2026-11-17: `geri-api-00020-fss`, STREAMLIT_PARALLEL=0 (Streamlit retired: passwords upgrade to bcrypt on login); expired pending absences hidden; dept manager mailed when someone else adds an approved absence (PR #7).
 - 2026-12-14: `geri-api-00021-d8z`, MCP connector for Claude at `/api/mcp` (PR #8, #10; secret `MCP_TOKENS`, one token for the `admin` staff row), rule check before night-shift changes, swap approval / admin swap execute fixed under pandas 3, `edit_log` audit sheet live, FastAPI 0.168.0 + Starlette 1.10.0 (PR #9).
 
+### Automatic deploy (GitHub Actions, `.github/workflows/deploy.yml`)
+
+On every push to `main` (and by hand: Actions → Deploy → Run workflow) the workflow runs three jobs, each one only if the previous one succeeded:
+1. **Tests:** the backend suite.
+2. **API:** the same `gcloud run deploy` as step 2 of Cutover day (same flags, secrets including `MCP_TOKENS`, env vars, `daily_report.py` copied into `backend/`). It then checks that `/api/health` answers `ok` with `read_only:false`.
+3. **UI:** `next build` and `wrangler deploy` of the Worker.
+
+So the UI never goes live before the server. Google sign-in uses Workload Identity Federation, with no key stored in GitHub. Only `main` of this repository can get a token.
+
+The workflow stays dormant until the repository variable `DEPLOY_ENABLED` is `true`. One-time setup, in this order:
+
+**1. Google Cloud** (PowerShell from the repo root):
+```
+$env:CLOUDSDK_CONFIG = "D:/Projects/gcloud-config"
+$g = "C:/Users/User/AppData/Local/Google/Cloud SDK/google-cloud-sdk/bin/gcloud.cmd"
+& $g services enable iamcredentials.googleapis.com sts.googleapis.com --project gerishifts
+& $g iam workload-identity-pools create github --project gerishifts --location global --display-name "GitHub Actions"
+& $g iam workload-identity-pools providers create-oidc geri-shifts --project gerishifts --location global --workload-identity-pool github --display-name "Geri-shifts main" --issuer-uri "https://token.actions.githubusercontent.com" --attribute-mapping "google.subject=assertion.sub,attribute.repository_id=assertion.repository_id,attribute.ref=assertion.ref" --attribute-condition "assertion.repository_id=='1136359520' && assertion.ref=='refs/heads/main'"
+& $g iam service-accounts create github-deployer --project gerishifts --display-name "GitHub Actions deploy"
+& $g iam service-accounts add-iam-policy-binding github-deployer@gerishifts.iam.gserviceaccount.com --project gerishifts --role roles/iam.workloadIdentityUser --member "principalSet://iam.googleapis.com/projects/987250474634/locations/global/workloadIdentityPools/github/attribute.repository_id/1136359520"
+foreach ($r in "roles/run.admin","roles/cloudbuild.builds.editor","roles/artifactregistry.writer","roles/storage.admin","roles/serviceusage.serviceUsageConsumer") { & $g projects add-iam-policy-binding gerishifts --member "serviceAccount:github-deployer@gerishifts.iam.gserviceaccount.com" --role $r --condition None }
+& $g iam service-accounts add-iam-policy-binding scheduler-bot@gerishifts.iam.gserviceaccount.com --project gerishifts --role roles/iam.serviceAccountUser --member "serviceAccount:github-deployer@gerishifts.iam.gserviceaccount.com"
+```
+- `1136359520` is the repository's numeric id. It stays the same if the repository is renamed.
+- `987250474634` is the project number, taken from the Cloud Run URL.
+- **Roles:** these are the standard roles for `gcloud run deploy --source`: Cloud Run, Cloud Build, the Artifact Registry repository `cloud-run-source-deploy`, the source upload bucket, and setting `--allow-unauthenticated`. `serviceAccountUser` on `scheduler-bot` lets the deploy run the service as `scheduler-bot`. The deployer does not need to read the secrets; `scheduler-bot` already does.
+
+**2. Cloudflare:**
+- Create an API token: dashboard → My Profile → API Tokens → Create Token → template "Edit Cloudflare Workers", limited to this account.
+- Copy the Account ID from Workers & Pages (right-hand column).
+
+**3. GitHub** (repository → Settings → Secrets and variables → Actions):
+- Secret `CLOUDFLARE_API_TOKEN`: the token from step 2.
+- Variable `CLOUDFLARE_ACCOUNT_ID`: the account ID from step 2.
+
+**4. Turn off Workers Builds for `main`** (Workers & Pages → geri-shifts → Settings → Build → disconnect the repository, or turn off automatic production builds). Otherwise Cloudflare still deploys the UI itself on push, without waiting for the API.
+
+**5. Turn it on:** add the variable `DEPLOY_ENABLED` = `true`. Then run Actions → Deploy → Run workflow once and check that all three jobs pass. The job summary shows the new revision name.
+
+**Rollback / stop:**
+- Set `DEPLOY_ENABLED` to `false`. The manual command (Cutover day, step 2) keeps working as before.
+- To return the UI to Cloudflare, reconnect Workers Builds.
+
 ### MCP connector (Claude, PR #8)
 
 `/api/mcp` lets Claude act as one `מנהל על` without a browser (`backend/api/mcp.py`). One-time setup, PowerShell from the repo root, `$env:CLOUDSDK_CONFIG = "D:/Projects/gcloud-config"`, `$g = "C:/Users/User/AppData/Local/Google/Cloud SDK/google-cloud-sdk/bin/gcloud.cmd"`:
