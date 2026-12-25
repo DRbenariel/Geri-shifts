@@ -174,7 +174,7 @@ A second module on top of the night-shift scheduler — covers daytime staffing 
   - מנהל מחלקה: editable grid for own dept(s) + export buttons (no sub-tabs)
   - מתמחה / רופא בכיר: read-only personal calendar (לוח עבודה שלי)
 - **"ניהול בקשות"** — מנהל על + מנהל מחלקה only (single page, no sub-tabs):
-  - Section 1: pending absence requests (with dept filter for admin)
+  - Section 1: pending absence requests (with dept filter for admin). **אישור חלקי** (ui-v2) opens the request's days as chips; `POST /api/absences/{id}/approve` with `days` → `absences.approve_partial` splits the row into approved/rejected runs (first run keeps the id, others get new ids + note `(חלק מבקשה <id>)`), writes only approved days to the day schedule, one mail.
   - Section 2: all future approved requests (end_date ≥ today), sorted by dept + date
   - Section 3: add pre-approved absence for any employee (status=approved immediately)
 

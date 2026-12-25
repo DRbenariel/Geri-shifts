@@ -545,3 +545,54 @@ def test_password_is_never_logged(rw, store):
     log = store.read('edit_log')
     assert not log.empty and log.iloc[-1]['user_name'] == INTERNS[0]
     assert "zz-9" not in log.to_string() and PW not in log.to_string()
+
+
+def _add_pending(store, emp, start, end, rid='partial-1'):
+    import pandas as pd
+    ar = store.read('absence_requests')
+    row = {c: '' for c in ar.columns}
+    row.update({'id': rid, 'employee': emp, 'start_date': start, 'end_date': end, 'type': 'חופש',
+                'status': 'pending', 'notes': 'טיול', 'created_at': '2026-10-01 10:00:00'})
+    store.write('absence_requests', pd.concat([ar, pd.DataFrame([row])], ignore_index=True))
+
+
+def test_partial_approval_splits_the_request(rw, store):
+    emp = INTERNS[2]
+    _add_pending(store, emp, '2026-11-16', '2026-11-20')     # Monday to Friday
+    as_(rw, SUPER)
+    days = ['2026-11-16', '2026-11-17', '2026-11-19']
+    r = rw.post("/api/absences/partial-1/approve", json={"days": days, "force": True})
+    assert r.status_code == 200, r.text
+    assert [(p['start_date'], p['end_date'], p['status']) for p in r.json()['parts']] == [
+        ('2026-11-16', '2026-11-17', 'approved'), ('2026-11-18', '2026-11-18', 'rejected'),
+        ('2026-11-19', '2026-11-19', 'approved'), ('2026-11-20', '2026-11-20', 'rejected')]
+    ar = store.read('absence_requests')
+    parts = ar[(ar['id'] == 'partial-1') | ar['notes'].astype(str).str.contains('חלק מבקשה partial-1')]
+    assert len(parts) == 4 and set(parts['employee']) == {emp}
+    first = ar[ar['id'] == 'partial-1'].iloc[0]                # the request keeps its id for its first run
+    assert (first['start_date'], first['end_date'], first['status']) == ('2026-11-16', '2026-11-17', 'approved')
+    others = ar[ar['notes'].astype(str).str.contains('חלק מבקשה partial-1')]
+    assert len(others) == 3 and set(others['approved_by']) == {SUPER}
+    wsd = store.read('work_schedule_daily')
+    got = {d: set(wsd[(wsd['employee'] == emp) & (wsd['date'] == d)]['status'])
+           for d in ['2026-11-16', '2026-11-17', '2026-11-18', '2026-11-19', '2026-11-20']}
+    assert got['2026-11-16'] == got['2026-11-17'] == got['2026-11-19'] == {'חופש'}
+    assert 'חופש' not in got['2026-11-18'] | got['2026-11-20']
+    # already handled now
+    assert rw.post("/api/absences/partial-1/approve", json={"days": days}).status_code == 400
+
+
+def test_partial_approval_input_checks(rw, store):
+    _add_pending(store, INTERNS[2], '2026-11-16', '2026-11-18')
+    as_(rw, SUPER)
+    for days, code in [([], 400), (['2026-11-21'], 400), (['16-11-2026'], 400)]:
+        assert rw.post("/api/absences/partial-1/approve", json={"days": days, "force": True}).status_code == code
+    ar = store.read('absence_requests')
+    assert ar[ar['id'] == 'partial-1']['status'].iloc[0] == 'pending'     # nothing changed
+    # every day listed = an ordinary approval, one row
+    r = rw.post("/api/absences/partial-1/approve",
+                json={"days": ['2026-11-16', '2026-11-17', '2026-11-18'], "force": True})
+    assert r.status_code == 200
+    ar = store.read('absence_requests')
+    assert ar[ar['id'] == 'partial-1'][['start_date', 'end_date', 'status']].values.tolist() == [
+        ['2026-11-16', '2026-11-18', 'approved']]
