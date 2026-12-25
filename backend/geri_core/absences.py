@@ -173,6 +173,113 @@ def approve_request(ctx, req_id, responder_name) -> bool:
     return ok
 
 
+def request_days(row) -> list:
+    """Every day ('YYYY-MM-DD') an absence_requests row covers, in order."""
+    sd, ed = to_date(row.get('start_date', '')), to_date(row.get('end_date', '') or row.get('start_date', ''))
+    if ed < sd:
+        sd, ed = ed, sd
+    return [d.strftime('%Y-%m-%d') for d in daterange(sd, ed)]
+
+
+def _runs(days, keep) -> list:
+    """Split ordered days into (start, end, kept) runs of consecutive days with the same answer."""
+    out = []
+    for ds in days:
+        k = ds in keep
+        if out and out[-1][2] == k:
+            out[-1][1] = ds
+        else:
+            out.append([ds, ds, k])
+    return [tuple(r) for r in out]
+
+
+def partial_conflicts(ctx, row, approved_days) -> list:
+    """Overlaps with other approved absences, checked on the approved days only."""
+    emp = str(row.get('employee', '')).strip()
+    keep = set(approved_days)
+    out = []
+    for sd, ed, k in _runs(request_days(row), keep):
+        if k:
+            out += absence_conflicts(ctx, emp, emp_dept_for_date(ctx, emp, sd), sd, ed, exclude_id=row.get('id'))
+    return out
+
+
+def approve_partial(ctx, req_id, approved_days, responder_name) -> list:
+    """Approve some days of a pending request and reject the rest.
+
+    The request row is split into one row per run of consecutive days: approved runs and rejected
+    runs, so every part is an ordinary absence_requests row (the Gantt, history, delete and the
+    conflict checks need no change). The first run keeps the request's id; the others get new ids
+    and a note naming the original. Only the approved days are written to the day schedule, and the
+    employee gets one mail listing both. Returns the parts as dicts; raises ValueError on bad input.
+    """
+    df = ctx.absence_requests.copy()
+    mask = df['id'].astype(str) == str(req_id) if 'id' in df.columns else pd.Series(False, index=df.index)
+    if not mask.any():
+        raise ValueError("הבקשה לא נמצאה")
+    row = df[mask].iloc[0]
+    if str(row.get('status', '')).strip().lower() != 'pending':
+        raise ValueError("הבקשה כבר טופלה")
+    days = request_days(row)
+    keep = {str(d)[:10] for d in approved_days}
+    if not keep:
+        raise ValueError("יש לבחור לפחות יום אחד לאישור (או לדחות את הבקשה)")
+    if not keep <= set(days):
+        raise ValueError("יש ימים שאינם בטווח הבקשה")
+    if keep == set(days):
+        approve_request(ctx, req_id, responder_name)
+        return [{'id': str(req_id), 'start_date': days[0], 'end_date': days[-1], 'status': 'approved'}]
+
+    stamp = now_str()
+    base = row.to_dict()
+    note = str(base.get('notes', '') or '').strip()
+    parts = []
+    for i, (sd, ed, k) in enumerate(_runs(days, keep)):
+        r = dict(base)
+        r.update({'start_date': sd, 'end_date': ed, 'status': 'approved' if k else 'rejected',
+                  'approved_by': responder_name, 'responded_at': stamp})
+        if i:
+            r['id'] = str(uuid.uuid4())
+            r['notes'] = (note + ' ' if note else '') + f"(חלק מבקשה {req_id})"
+        parts.append(r)
+    pos = list(df.index).index(df[mask].index[0])
+    out = pd.concat([df.iloc[:pos], pd.DataFrame(parts, columns=df.columns), df.iloc[pos + 1:]],
+                    ignore_index=True)
+    ctx.absence_requests = out
+    ctx.save("absence_requests", out)
+    for r in parts:
+        if r['status'] == 'approved':
+            materialize_absence_to_wsd(ctx, r.get('employee', ''), r.get('type', ''), r['start_date'], r['end_date'])
+    _mail_partial(ctx, base, parts, responder_name)
+    return [{'id': str(r['id']), 'start_date': r['start_date'], 'end_date': r['end_date'], 'status': r['status']}
+            for r in parts]
+
+
+def _mail_partial(ctx, row, parts, responder_name):
+    try:
+        def spans(status):
+            return ', '.join(r['start_date'] if r['start_date'] == r['end_date'] else f"{r['start_date']} – {r['end_date']}"
+                             for r in parts if r['status'] == status) or '—'
+        emp_name = str(row.get('employee', '')).strip()
+        body = (f"<p>בקשת ההיעדרות ({row.get('type', '')}) לתאריכים <b>{row.get('start_date', '')} – "
+                f"{row.get('end_date', '')}</b> <b>אושרה חלקית</b> על ידי {responder_name}.</p>"
+                f"<p>ימים שאושרו: <b>{spans('approved')}</b><br>ימים שנדחו: <b>{spans('rejected')}</b></p>")
+        r = staff_row(ctx, emp_name)
+        emp_email = '' if r is None else str(r.get('email', '')).strip()
+        if emp_email:
+            ctx.send_email(emp_email, "בקשת היעדרות אושרה חלקית",
+                           f"<div dir='rtl'><p>שלום {emp_name},</p>{body}</div>")
+        dept = str(row.get('dept_at_request', '')).strip() or emp_dept_for_date(ctx, emp_name, row.get('start_date', ''))
+        r_resp = staff_row(ctx, responder_name)
+        skip = {emp_email, '' if r_resp is None else str(r_resp.get('email', '')).strip()}
+        for to in absence_watchers(ctx, dept):
+            if to not in skip:
+                ctx.send_email(to, f"בקשת היעדרות אושרה חלקית: {emp_name}",
+                               f"<div dir='rtl'><p>שלום,</p><p><b>{emp_name}</b> ({dept or '—'}):</p>{body}</div>")
+    except Exception:
+        pass
+
+
 def reject_request(ctx, req_id, responder_name) -> bool:
     return _update_absence_status(ctx, req_id, 'rejected', responder_name)
 

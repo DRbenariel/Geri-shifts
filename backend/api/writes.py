@@ -50,6 +50,9 @@ class FutureBody(BaseModel):
 
 class ApproveBody(BaseModel):
     force: bool = False
+    # Partial approval: the days ('YYYY-MM-DD') to approve; the rest of the request is rejected.
+    # Left out (or every day listed) approves the whole request, as before.
+    days: list[str] | None = Field(default=None, max_length=400)
 
 
 class AddAbsenceBody(BaseModel):
@@ -277,6 +280,16 @@ def register_writes(app, settings, get_ctx, current_user, require):
         row = _absence_row(ctx, req_id)
         if not _in_scope(ctx, me, req_id):
             raise HTTPException(403, "הבקשה אינה בהיקף שלך")
+        if body.days is not None:
+            days = [_iso(d) for d in body.days]
+            conf = absences.partial_conflicts(ctx, row, days)
+            if conf and not body.force:
+                raise HTTPException(409, absences.format_conflict_question(conf))
+            try:
+                parts = absences.approve_partial(ctx, req_id, days, me.name)
+            except ValueError as e:
+                raise HTTPException(400, str(e))
+            return {"ok": True, "parts": parts}
         conf = absences.conflicts_for_request(ctx, row)
         if conf and not body.force:
             # Same flow as Streamlit: show the question, approve again with force=true.

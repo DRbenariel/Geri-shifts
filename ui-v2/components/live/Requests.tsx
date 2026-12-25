@@ -5,17 +5,35 @@ import { ApiError, useApi, type AbsGantt, type Pending } from '@/lib/api';
 import { DAILY_DEPTS, DOW_LETTER, dowOf } from '@/lib/mock';
 import { useMe, ymOf } from '@/lib/store';
 import { Bezel, Cta, Expander, Field, Modal, Note, PageHead, Person, PillSeg, useDayTip } from '../ui';
-import { isExpired, Load, MonthPick, range, STATUS_CLASS, useAction } from './common';
+import { dmy, isExpired, Load, MonthPick, range, STATUS_CLASS, useAction } from './common';
 
 const TYPE_BADGE: Record<string, string> = { 'חופש': 'b-info', '202': 'b-warn', 'חופש עתידי': 'b-teal', 'היעדרות אחרת': 'b-mute' };
+
+/** Every day of a request, 'YYYY-MM-DD', in order (local dates, no time-zone shift). */
+function daysOf(a: { start_date: string; end_date: string }): string[] {
+  const start = a.start_date.slice(0, 10), end = (a.end_date || a.start_date).slice(0, 10);
+  const [y, m, d] = start.split('-').map(Number);
+  const out: string[] = [];
+  for (let t = new Date(y, m - 1, d); out.length < 400; t.setDate(t.getDate() + 1)) {
+    const ds = `${t.getFullYear()}-${String(t.getMonth() + 1).padStart(2, '0')}-${String(t.getDate()).padStart(2, '0')}`;
+    if (ds > end) break;
+    out.push(ds);
+  }
+  return out;
+}
 
 function PendingList({ filter, onChange }: { filter: string; onChange: () => void }) {
   const q = useApi<Pending[]>(`/absences/pending${filter !== 'הכל' ? `?dept=${encodeURIComponent(filter)}` : ''}`);
   const { run, busy } = useAction();
-  const [ask, setAsk] = useState<{ id: string; question: string } | null>(null);
-  const approve = async (id: string, force = false) => {
-    try { await run(`/absences/${id}/approve`, 'POST', { force }, 'הבקשה אושרה'); setAsk(null); q.reload(); onChange(); }
-    catch (e) { if ((e as ApiError).status === 409) setAsk({ id, question: (e as ApiError).message }); }
+  const [ask, setAsk] = useState<{ id: string; question: string; days?: string[] } | null>(null);
+  // Partial approval: the request's days, ticked = approved; the rest is rejected (backend splits the row).
+  const [part, setPart] = useState<{ a: Pending; keep: string[] } | null>(null);
+  const approve = async (id: string, force = false, days?: string[]) => {
+    const body = days ? { force, days } : { force };
+    try {
+      await run(`/absences/${id}/approve`, 'POST', body, days ? 'הבקשה אושרה חלקית' : 'הבקשה אושרה');
+      setAsk(null); setPart(null); q.reload(); onChange();
+    } catch (e) { if ((e as ApiError).status === 409) setAsk({ id, question: (e as ApiError).message, days }); }
   };
   return (
     <Load q={q}>{(all) => { const list = all.filter((a) => !isExpired(a)); return (
@@ -31,6 +49,7 @@ function PendingList({ filter, onChange }: { filter: string; onChange: () => voi
                   {a.conflicts.length > 0 && <div className="meta" style={{ color: 'var(--danger)' }}><Warning size={14} weight="fill" />חפיפה עם {a.conflicts.map((c) => c.employee).join(', ')}</div>}
                 </div>
                 <button className="btn ok" disabled={busy} onClick={() => approve(a.id)}><Check size={14} />אישור</button>
+                {daysOf(a).length > 1 && <button className="btn" disabled={busy} onClick={() => setPart({ a, keep: daysOf(a) })}><ListChecks size={14} />אישור חלקי</button>}
                 <button className="btn no" disabled={busy} onClick={() => run(`/absences/${a.id}/reject`, 'POST', undefined, 'הבקשה נדחתה').then(() => { q.reload(); onChange(); }).catch(() => {})}><X size={14} />דחייה</button>
               </div>
             ))}
@@ -40,9 +59,41 @@ function PendingList({ filter, onChange }: { filter: string; onChange: () => voi
           <h2 className="sec"><Warning size={22} />יש חפיפה</h2>
           <p style={{ whiteSpace: 'pre-line', marginBottom: 16 }}>{ask?.question}</p>
           <div className="row">
-            <Cta onClick={() => ask && approve(ask.id, true)}>כן, אישור למרות החפיפה</Cta>
+            <Cta onClick={() => ask && approve(ask.id, true, ask.days)}>כן, אישור למרות החפיפה</Cta>
             <button className="btn" onClick={() => setAsk(null)}>ביטול</button>
           </div>
+        </Modal>
+        <Modal open={!!part && !ask} onClose={() => setPart(null)}>
+          {part && (() => {
+            const all = daysOf(part.a);
+            const keep = new Set(part.keep);
+            const off = all.length - keep.size;
+            return (
+              <>
+                <h2 className="sec"><ListChecks size={22} />אישור חלקי: {part.a.employee}</h2>
+                <p className="muted" style={{ marginBottom: 12 }}>
+                  {range(part.a.start_date, part.a.end_date)} · {part.a.type}. הימים המסומנים יאושרו, והשאר יידחו.
+                </p>
+                <div className="chips" style={{ marginBottom: 12 }}>
+                  {all.map((ds) => {
+                    const on = keep.has(ds);
+                    const [y, m, d] = ds.split('-').map(Number);
+                    return (
+                      <button key={ds} type="button" className={`chip ${on ? 'sel' : ''}`} aria-pressed={on}
+                        onClick={() => setPart({ ...part, keep: on ? part.keep.filter((x) => x !== ds) : [...part.keep, ds].sort() })}>
+                        {on ? <Check size={12} /> : <X size={12} />}{DOW_LETTER[dowOf(y, m, d)]}׳ {dmy(ds)}
+                      </button>
+                    );
+                  })}
+                </div>
+                <p className="small" style={{ marginBottom: 16 }}>יאושרו {keep.size} ימים · יידחו {off} ימים</p>
+                <div className="row">
+                  <Cta onClick={() => approve(part.a.id, false, part.keep)} disabled={busy || keep.size === 0}>אישור הימים המסומנים</Cta>
+                  <button className="btn" onClick={() => setPart(null)}>ביטול</button>
+                </div>
+              </>
+            );
+          })()}
         </Modal>
       </>
     ); }}</Load>
